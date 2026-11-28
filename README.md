@@ -9,7 +9,9 @@ I need an init_app() method to initialize Celery after I instantiate it.
   
 This extension also comes with a ``single_instance`` method.  
   
-* Python PyPy, 3.11, 3.12 and 3.13 supported.
+* Python PyPy, 3.11, 3.12, 3.13 and 3.14 supported.
+* Celery 5.x is supported (`>=5.3.6,<6`). Compatibility CI tests the minimum
+  version and the latest release allowed by that range with SQLite-backed tests.
   
 [![Tests](https://github.com/Salamek/Flask-Celery-Tools/actions/workflows/python-test.yml/badge.svg)](https://github.com/Salamek/Flask-Celery-Tools/actions/workflows/python-test.yml)
  

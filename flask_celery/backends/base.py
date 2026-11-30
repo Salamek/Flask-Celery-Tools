@@ -1,5 +1,6 @@
 """Lock backend."""
 
+from collections.abc import Callable
 from logging import getLogger
 
 
@@ -20,6 +21,14 @@ class LockBackend:
         :param task_identifier: task identifier
         :param timeout: lock timeout
         :return: bool
+        """
+        raise NotImplementedError
+
+    def renewal_callback(self, task_identifier: str) -> Callable[[], bool]:
+        """Capture an owned lease renewal operation, or reject unsupported renewal.
+
+        :param task_identifier: Identifier of an acquired lock.
+        :return: A callable usable by a renewal thread.
         """
         raise NotImplementedError
 

@@ -185,9 +185,41 @@ lock. Nested acquisitions retain their individual tokens, and forked children
 discard inherited ownership state. `reset_lock()` follows the same ownership
 check for Redis rather than forcibly deleting another execution's lock.
 
-Leases still expire after the configured timeout and are not renewed. A lease
-timeout must cover the operation; ownership-safe cleanup alone does not keep a
-long-running operation exclusive after its lease expires.
+By default, leases expire after the configured timeout and are not renewed.
+Ownership-safe cleanup alone does not keep a long-running operation exclusive
+after its lease expires.
+
+Redis-backed tasks can opt into lease renewal:
+
+```python
+app.config['CELERY_TASK_LOCK_BACKEND'] = (
+    'redis://localhost/0?socket_timeout=2&socket_connect_timeout=2'
+)
+
+@celery.task(bind=True)
+@single_instance(lock_timeout=30, include_args=True, renew_lock=True)
+def long_running_task(task, record_id):
+    ...
+```
+
+Renewal restores the captured owner's original TTL every third of the lease
+period. Redis socket timeouts must be finite and positive; a missing connect
+timeout inherits the read timeout. Choose timeouts shorter than the lease.
+Other backends reject renewal rather than silently running without it. The
+default remains `renew_lock=False`.
+
+Cleanup signals the renewal thread to stop and waits up to five seconds. A
+healthy successful body receives a final ownership check before release.
+Loss detected by renewal checks, Redis renewal errors,
+or a heartbeat that cannot stop within five seconds cause `LockLostError` at
+context exit. An existing task exception is preserved and cleanup failures are
+logged. A process crash kills its heartbeat and leaves a finite expiring lease.
+
+Renewal does not interrupt work already running when a lease is lost. Task
+effects may occur before the exit error is raised; this feature is not fencing
+or automatic cancellation. Applications that must reject expired owners' writes
+need resource-level exclusion/fencing and a cancellation/recovery policy.
+See [redis-py's expiration and ownership documentation](https://redis.readthedocs.io/en/stable/lock.html#expiration-and-ownership).
 
 Redis ownership regressions start socket-only temporary `redis-server` instances
 when that executable is available. They never use a host Redis database:

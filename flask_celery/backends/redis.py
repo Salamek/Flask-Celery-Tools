@@ -1,6 +1,8 @@
 """Redis backend."""
 
+import math
 import os
+from collections.abc import Callable
 from threading import local
 from typing import cast
 
@@ -42,11 +44,40 @@ class LockBackendRedis(LockBackend):
         :return: bool
         """
         redis_key = self.CELERY_LOCK.format(task_id=task_identifier)
-        lock = self.redis_client.lock(redis_key, timeout=timeout)
+        lock = self.redis_client.lock(redis_key, timeout=timeout, thread_local=False)
         acquired = cast("bool", lock.acquire(blocking=False))
         if acquired:
             self._owned_locks().setdefault(task_identifier, []).append(lock)
         return acquired
+
+    def renewal_callback(self, task_identifier: str) -> Callable[[], bool]:
+        """Capture this acquisition's token for owner-checked lease renewal.
+
+        :param task_identifier: Identifier of an acquired lock.
+        :return: A callable that restores the owned lease's original TTL.
+        """
+        parameters = self.redis_client.connection_pool.connection_kwargs
+        read_timeout = parameters.get("socket_timeout")
+        connect_timeout = parameters.get("socket_connect_timeout")
+        if connect_timeout is None:
+            connect_timeout = read_timeout
+        if any(value is None or not math.isfinite(value) or value <= 0 for value in (read_timeout, connect_timeout)):
+            msg = "Redis lock renewal requires finite positive socket_timeout and socket_connect_timeout settings."
+            raise ValueError(msg)
+        owned = self._owned_locks().get(task_identifier)
+        if not owned:
+            msg = "Cannot renew a lock without a successful acquisition."
+            raise LockNotOwnedError(msg)
+        lock, owner_pid = owned[-1], os.getpid()
+
+        def renew() -> bool:
+            """Renew only the captured acquisition in its original process."""
+            if os.getpid() != owner_pid:
+                msg = "Cannot renew lock ownership inherited across fork."
+                raise LockNotOwnedError(msg)
+            return lock.reacquire()
+
+        return renew
 
     def release(self, task_identifier: str) -> None:
         """Release lock.

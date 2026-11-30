@@ -150,6 +150,7 @@ def single_instance(
         lock_timeout: int|None=None,
         *,
         include_args:bool=False,
+        renew_lock:bool=False,
 ) -> Callable[..., CT]: ...
 
 @overload
@@ -158,6 +159,7 @@ def single_instance(
         lock_timeout: int|None=None,
         *,
         include_args:bool=False,
+        renew_lock:bool=False,
 ) -> Callable[[Callable[..., CT]], Callable[..., CT]]: ...
 
 def single_instance(
@@ -165,6 +167,7 @@ def single_instance(
         lock_timeout: int|None=None,
         *,
         include_args:bool=False,
+        renew_lock:bool=False,
 ) -> Callable[..., CT] | Callable[[Callable[..., CT]], Callable[..., CT]]:
     """Celery task decorator. Forces the task to have only one running instance at a time.
 
@@ -179,15 +182,16 @@ def single_instance(
     :raise OtherInstanceError: If another instance is already running.
 
     :param function func: The function to decorate, must be also decorated by @celery.task.
-    :param int lock_timeout: Lock timeout in seconds plus five more seconds, in-case the task crashes and fails to
-        release the lock. If not specified, the values of the task's soft/hard limits are used. If all else fails,
+    :param int lock_timeout: Lease timeout in seconds; it does not stop task execution.
+        If not specified, the values of the task's soft/hard limits are used. If all else fails,
         timeout will be 5 minutes.
+    :param bool renew_lock: Opt into supported lease renewal while the task runs; disabled by default.
     :param bool include_args: Include the md5 checksum of the arguments passed to the task in the Redis key. This allows
         the same task to run with different arguments, only stopping a task from running if another instance of it is
         running with the same arguments.
     """
     if func is None:
-        return partial(single_instance, lock_timeout=lock_timeout, include_args=include_args)
+        return partial(single_instance, lock_timeout=lock_timeout, include_args=include_args, renew_lock=renew_lock)
 
     @wraps(func)
     def wrapped(celery_self: Task, *args: CelerySerializable, **kwargs: CelerySerializable) -> CT:
@@ -207,6 +211,7 @@ def single_instance(
             args,
             kwargs,
             include_args=include_args,
+            renew_lock=renew_lock,
         )
 
         # Lock and execute.

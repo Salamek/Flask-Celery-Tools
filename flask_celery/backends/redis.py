@@ -1,8 +1,12 @@
 """Redis backend."""
 
+import os
+from threading import local
 from typing import cast
 
 import redis
+from redis.exceptions import LockNotOwnedError
+from redis.lock import Lock
 
 from flask_celery.backends.base import LockBackend
 
@@ -19,6 +23,16 @@ class LockBackendRedis(LockBackend):
         """
         super().__init__(task_lock_backend_uri)
         self.redis_client = redis.StrictRedis.from_url(task_lock_backend_uri.replace("redis+socket://", "unix://"))
+        self._local = local()
+
+    def _owned_locks(self) -> dict[str, list[Lock]]:
+        """Return this thread's leases, discarding state inherited across fork."""
+        locks: dict[str, list[Lock]] | None = getattr(self._local, "locks", None)
+        if locks is None or getattr(self._local, "pid", None) != os.getpid():
+            locks = {}
+            self._local.locks = locks
+            self._local.pid = os.getpid()
+        return locks
 
     def acquire(self, task_identifier: str, timeout: int) -> bool:
         """Acquire lock.
@@ -29,7 +43,10 @@ class LockBackendRedis(LockBackend):
         """
         redis_key = self.CELERY_LOCK.format(task_id=task_identifier)
         lock = self.redis_client.lock(redis_key, timeout=timeout)
-        return cast("bool", lock.acquire(blocking=False))
+        acquired = cast("bool", lock.acquire(blocking=False))
+        if acquired:
+            self._owned_locks().setdefault(task_identifier, []).append(lock)
+        return acquired
 
     def release(self, task_identifier: str) -> None:
         """Release lock.
@@ -37,8 +54,17 @@ class LockBackendRedis(LockBackend):
         :param task_identifier: task identifier
         :return: None
         """
-        redis_key = self.CELERY_LOCK.format(task_id=task_identifier)
-        self.redis_client.delete(redis_key)
+        locks = self._owned_locks()
+        owned = locks.get(task_identifier)
+        if not owned:
+            return
+        lock = owned.pop()
+        if not owned:
+            del locks[task_identifier]
+        try:
+            lock.release()
+        except LockNotOwnedError:
+            self.log.warning("Lock expired or changed owner before release: %s", task_identifier)
 
     def exists(self, task_identifier: str, timeout: int) -> bool:
         """Check if lock exists and is valid.

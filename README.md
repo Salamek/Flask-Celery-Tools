@@ -178,6 +178,24 @@ Filesystem locking backend is using file locks on filesystem where worker is run
 
 Redis backend is using redis for storing task locks, this backend is good for distributed tasks.
 
+Redis release is ownership-checked: a backend releases only a lease acquired in
+the current thread/process, using Redis's token comparison. Failed acquisitions
+do not grant release permission; an expired owner cannot remove a successor's
+lock. Nested acquisitions retain their individual tokens, and forked children
+discard inherited ownership state. `reset_lock()` follows the same ownership
+check for Redis rather than forcibly deleting another execution's lock.
+
+Leases still expire after the configured timeout and are not renewed. A lease
+timeout must cover the operation; ownership-safe cleanup alone does not keep a
+long-running operation exclusive after its lease expires.
+
+Redis ownership regressions start socket-only temporary `redis-server` instances
+when that executable is available. They never use a host Redis database:
+
+```sh
+BROKER=sqlite RESULT=sqlite LOCK=sqlite pytest tests/test_backend_redis.py
+```
+
 
 #### Database (MariaDB, PostgreSQL, etc)
 

@@ -20,7 +20,7 @@ from flask_celery.types import CelerySerializable
 
 __author__ = "@Salamek"
 __license__ = "MIT"
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 
 CT = TypeVar("CT")
 _current_lock_lost_event: ContextVar[tuple[int, Event] | None] = ContextVar("flask_celery_lock_lost_event", default=None)

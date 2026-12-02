@@ -1,10 +1,13 @@
 """Flask Celery Helper."""
 
 import importlib
+import os
 import tempfile
 from collections.abc import Callable
+from contextvars import ContextVar
 from functools import partial, wraps
 from pathlib import Path
+from threading import Event
 from typing import TypeVar, cast, overload
 
 from celery import Celery as CeleryClass
@@ -20,6 +23,21 @@ __license__ = "MIT"
 __version__ = "1.9.0"
 
 CT = TypeVar("CT")
+_current_lock_lost_event: ContextVar[tuple[int, Event] | None] = ContextVar("flask_celery_lock_lost_event", default=None)
+
+
+def get_lock_lost_event() -> Event | None:
+    """Return the current renewing task's loss signal, or None outside its scope.
+
+    The owner sets this event when renewal fails. Consumers may wait/check it
+    for cooperative cancellation; they must not clear or set it. Capture the
+    event in the task body before passing it to application helper threads.
+    Inherited context after a fork does not grant access to the parent's event.
+    """
+    current = _current_lock_lost_event.get()
+    if current is None or current[0] != os.getpid():
+        return None
+    return current[1]
 
 
 class _CeleryState:
@@ -216,10 +234,14 @@ def single_instance(
 
         # Lock and execute.
         with lock_manager:
-            if celery_self.__bound__:
-                modified_args = list(args)
-                modified_args.insert(0, celery_self)
-                return func(*modified_args, **kwargs)
+            token = _current_lock_lost_event.set((os.getpid(), lock_manager.lock_lost_event) if renew_lock else None)
+            try:
+                if celery_self.__bound__:
+                    modified_args = list(args)
+                    modified_args.insert(0, celery_self)
+                    return func(*modified_args, **kwargs)
 
-            return func(*args, **kwargs)
+                return func(*args, **kwargs)
+            finally:
+                _current_lock_lost_event.reset(token)
     return wrapped

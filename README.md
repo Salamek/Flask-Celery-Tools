@@ -219,6 +219,23 @@ Renewal does not interrupt work already running when a lease is lost. Task
 effects may occur before the exit error is raised; this feature is not fencing
 or automatic cancellation. Applications that must reject expired owners' writes
 need resource-level exclusion/fencing and a cancellation/recovery policy.
+
+Renewing task bodies can obtain a cooperative stop signal with
+`from flask_celery import get_lock_lost_event`. It returns the current
+acquisition's `threading.Event`, which the heartbeat sets when renewal is
+refused or fails. Check `event.is_set()` or pass the captured event to a
+cancellable operation. Do not set or clear this library-owned event. Outside
+a renewing `single_instance` body it returns `None`, including non-renewing
+tasks and application children forked from an active task. Nested calls restore
+the outer signal, and concurrent tasks have separate signals. Helper threads
+must receive the captured event explicitly; they do not inherit the task scope.
+`LockManager.lock_lost_event` provides the signal for direct context-manager
+users. Each acquisition gets a fresh event; a previous failure remains latched.
+
+The signal reports detected renewal failure, not instantaneous expiry or a
+guarantee that the task still owns the resource while the event is unset. The
+application decides how to stop operations and records the resulting failure.
+Existing body exceptions still take precedence over `LockLostError` at exit.
 See [redis-py's expiration and ownership documentation](https://redis.readthedocs.io/en/stable/lock.html#expiration-and-ownership).
 
 Redis ownership regressions start socket-only temporary `redis-server` instances

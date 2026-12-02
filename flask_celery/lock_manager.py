@@ -43,7 +43,11 @@ def select_lock_backend(task_lock_backend: str) -> type[LockBackend]:
 
 
 class LockManager:
-    """Lock manager."""
+    """Manage a lease and expose detected renewal loss through lock_lost_event.
+
+    Each acquisition creates a fresh Event. Consumers may check or wait for it
+    but must not set or clear the library-owned signal.
+    """
 
     def __init__(
             self,
@@ -74,6 +78,7 @@ class LockManager:
         self.kwargs = kwargs
         self.renew_lock = renew_lock
         self._stop = Event()
+        self.lock_lost_event = Event()
         self._renewal_thread: Thread | None = None
         self._renewal_error: Exception | None = None
         self._renewal: Callable[[], bool] | None = None
@@ -95,6 +100,7 @@ class LockManager:
             msg = "A renewal thread is still active for this lock manager."
             raise LockLostError(msg)
         self._stop.clear()
+        self.lock_lost_event = Event()
         self._renewal_thread = None
         self._renewal_error = None
         self._renewal = None
@@ -130,10 +136,12 @@ class LockManager:
         try:
             if not self._renewal():
                 self._renewal_error = LockLostError("The backend refused to renew the lease.")
+                self.lock_lost_event.set()
                 self.log.error("Lease renewal refused: %s", self.task_identifier)
                 return False
         except RedisError as error:
             self._renewal_error = error
+            self.lock_lost_event.set()
             self.log.exception("Lease renewal failed: %s", self.task_identifier)
             return False
         return True
@@ -145,6 +153,7 @@ class LockManager:
             self._renewal_thread.join(timeout=5)
             if self._renewal_thread.is_alive():
                 self._renewal_error = LockLostError("The renewal operation did not stop within five seconds.")
+                self.lock_lost_event.set()
                 self.log.error("Lease renewal did not stop: %s", self.task_identifier)
             elif self._renewal_error is None:
                 self._renew_once()

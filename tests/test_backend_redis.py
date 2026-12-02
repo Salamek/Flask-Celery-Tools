@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 import redis
 
-from flask_celery import single_instance
+from flask_celery import get_lock_lost_event, single_instance
 from flask_celery.backends.filesystem import LockBackendFilesystem
 from flask_celery.backends.redis import LockBackendRedis
 from flask_celery.exceptions import LockLostError, OtherInstanceError
@@ -337,3 +337,35 @@ def test_release_failure_does_not_replace_the_task_exception(renewing_backend: L
             raise ValueError(msg)
     finally:
         original_release("fixture")
+
+
+def test_running_task_observes_replaced_lease_without_deleting_successor(
+    celery_app: "Celery", renewing_backend: LockBackendRedis,
+    backends: tuple[LockBackendRedis, LockBackendRedis], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Notify a live Celery task after a real Redis ownership change."""
+    competitor = backends[1]
+    monkeypatch.setattr(celery_app, "lock_backend", renewing_backend)
+    identifier = "fixture.signal.replaced"
+    key = renewing_backend.CELERY_LOCK.format(task_id=identifier)
+
+    @celery_app.task(bind=True, name=identifier)
+    @single_instance(lock_timeout=1, renew_lock=True)
+    def operation(_task: "Task") -> None:
+        """Wait for the heartbeat to detect that a successor owns the key."""
+        signal = get_lock_lost_event()
+        assert signal is not None
+        assert not signal.is_set()
+        assert renewing_backend.redis_client.pexpire(key, 0)
+        assert competitor.acquire(identifier, 30)
+        assert signal.wait(3)
+        msg = "application stopped after lock loss"
+        raise ValueError(msg)
+
+    try:
+        with pytest.raises(ValueError, match="application stopped after lock loss"):
+            operation.apply_async().get()
+        assert competitor.exists(identifier, 30)
+        assert get_lock_lost_event() is None
+    finally:
+        competitor.release(identifier)
